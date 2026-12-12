@@ -55,6 +55,23 @@ int main(int argc, char ** argv) {
         warm.seed = 1;
         warm.steps = steps;
         synth.synthesize(warm, voice, discard);
+        const char * warm_continuation = std::getenv("IRODORI_STREAM_WARM_SHORT_CONTINUATION");
+        if (warm_continuation && std::string(warm_continuation) == "1") {
+            Request first;
+            first.text = "はい。";
+            first.seed = 1;
+            first.steps = steps;
+            std::vector<float> history_latent;
+            synth.synthesize(first, voice, discard, nullptr, &history_latent);
+            if (history_latent.empty()) throw std::runtime_error("short continuation warmup produced no latent");
+            Request next;
+            next.text = "わかりました。";
+            next.original_text = first.text;
+            next.history = std::move(history_latent);
+            next.seed = 1;
+            next.steps = continuation_steps;
+            synth.synthesize(next, voice, discard);
+        }
         std::fprintf(stderr, "{\"event\":\"ready\",\"sample_rate\":%d}\n", synth.sample_rate());
 
         struct Chunk {
