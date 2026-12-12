@@ -101,6 +101,12 @@ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend,
         std::error_code error;
         if (std::filesystem::equivalent(model_path, text_model, error)) {
             text_npu_max_tokens_ = std::strtoul(text_limit, nullptr, 10);
+            if (const char * exact = std::getenv("IRODORI_TEXT_NPU_EXACT_TOKENS")) {
+                char * end = nullptr;
+                text_npu_exact_tokens_ = std::strtoul(exact, &end, 10);
+                if (end == exact || *end || !text_npu_exact_tokens_ || text_npu_exact_tokens_ > text_npu_max_tokens_)
+                    throw std::invalid_argument("IRODORI_TEXT_NPU_EXACT_TOKENS must be within the text offload capacity");
+            }
             text_npu_ = NpuPipe::open(codec_.sha256());
             const char * duration = std::getenv("IRODORI_NPU_DURATION");
             npu_duration_ = duration && std::string(duration) == "1";
@@ -252,14 +258,20 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
         k.caption.empty() ? std::vector<int32_t>() : tokens(k.caption, (int) model_->u32("irodori-tts.caption.max_tokens"), "the caption", k.caption_option);
     const std::vector<int32_t> style_ids =
         k.style.empty() ? std::vector<int32_t>() : tokens(k.style, (int) model_->u32("irodori-tts.style.max_tokens"), "the style caption", "instructions");
-    Graph g;
-    const bool external_text = text_npu_ && ids.size() <= text_npu_max_tokens_;
+    bool external_text = text_npu_ && ids.size() <= text_npu_max_tokens_ &&
+                               (!text_npu_exact_tokens_ || (!continuation && ids.size() == text_npu_exact_tokens_));
     bool external_duration = external_text && npu_duration_ && predict && !continuation &&
                              !k.reference && caption_ids.empty() && style_ids.empty();
     if (external_duration) {
         const auto layout = duration_.layout(ids);
         external_duration = std::none_of(layout.silent.begin(), layout.silent.end(), [](bool silent) { return silent; });
     }
+    if (external_duration && untagged_ids.empty()) {
+        c.text = text_npu_->encode_text(ids, text_.dim(), &p.predicted);
+        return p;
+    }
+    if (text_npu_exact_tokens_) external_text = false;
+    Graph g;
     ggml_tensor * state = external_text
         ? g.input(text_npu_->encode_text(ids, text_.dim(), external_duration ? &p.predicted : nullptr), text_.dim(), ids.size())
         : text_.build(g, ids);

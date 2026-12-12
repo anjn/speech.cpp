@@ -210,6 +210,7 @@ private:
     TextEncoder text_;
     std::unique_ptr<NpuPipe> text_npu_;
     size_t text_npu_max_tokens_ = 0;
+    size_t text_npu_exact_tokens_ = 0;
     bool npu_duration_ = false;
     Normalizer normalizer_;
     LatentEncoder speaker_;
