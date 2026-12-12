@@ -90,6 +90,8 @@ struct Request {
     std::function<bool(double done)> progress;
     /** Asked during a later piece of a chained request, after audio has passed: true once the request is to stop. */
     std::function<bool()> stopped;
+    /** Optional observer for the exact latent and sample count passed to the decoder. */
+    std::function<void(const std::vector<float> &, int64_t samples)> observe_decoder_input;
 };
 
 /** Where the time of one synthesis went, in seconds, and how long the speech is. */
@@ -129,8 +131,12 @@ public:
      * several sentences, with a predicted length and no noise given, speaks its first sentence alone and the rest as
      * continuations of the audio before them: all of it at once where it fits the training clip with the shortest
      * history, and otherwise in pieces of at most half the clip. A piece never ends inside an annotation.
+     * generated_latent receives the new audio's latent, excluding the incoming history, on successful completion.
      */
-    size_t synthesize(const Request & r, const Voice & voice, const AudioSink & sink, Stats * stats = nullptr);
+    size_t synthesize(const Request & r, const Voice & voice, const AudioSink & sink, Stats * stats = nullptr,
+                      std::vector<float> * generated_latent = nullptr);
+    /** Whether the normalized past and new text fit together in the text encoder. */
+    bool fits_text(const std::string & past, const std::string & text) const;
 
     int sample_rate() const { return codec_.sample_rate(); }
     const ModelFile & model() const { return *model_; }
@@ -202,6 +208,9 @@ private:
     Codec codec_;
     Tokenizer tokenizer_;
     TextEncoder text_;
+    std::unique_ptr<NpuPipe> text_npu_;
+    size_t text_npu_max_tokens_ = 0;
+    bool npu_duration_ = false;
     Normalizer normalizer_;
     LatentEncoder speaker_;
     std::optional<LatentEncoder> prefix_;

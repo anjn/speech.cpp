@@ -210,6 +210,7 @@ p50 latency of a short utterance.
 | Page | What it covers |
 |---|---|
 | [Install](docs/install.md) | installers, updating, uninstalling, requirements, release archives, building from source |
+| [XDNA2 experiment](docs/xdna.md) | Build the Linux XDNA2 integration and run Irodori-TTS |
 | [Command line](docs/cli.md) | every subcommand and option |
 | [Models](docs/models.md) | the catalog, names and types, where models are kept, voices, languages, licenses |
 | [Qwen3-TTS](docs/models/qwen3-tts.md), [Irodori-TTS](docs/models/irodori-tts.md), [Drama 3](docs/models/drama3.md), [Qwen3-ASR](docs/models/qwen3-asr.md), [ReazonSpeech](docs/models/reazonspeech.md), [Parakeet](docs/models/parakeet.md), [Haas](docs/models/haas.md), [Nemotron 3.5 ASR Streaming](docs/models/nemotron-asr-streaming.md), [Nemotron 3.5 Transcribe](docs/models/nemotron-transcribe.md), [Cohere Transcribe](docs/models/cohere-transcribe.md), [Silero VAD](docs/models/silero-vad.md), [Nemotron 3 Diarization](docs/models/nemotron-diarization.md), [RE-USE](docs/models/re-use.md), [Haru](docs/models/haru.md) | each model: what it does, its options, accuracy, weight types and speed |

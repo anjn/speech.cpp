@@ -147,6 +147,7 @@ speech_family(irodori-tts
     src/families/irodori-tts/layers.cpp
     src/families/irodori-tts/loudness.cpp
     src/families/irodori-tts/codec.cpp
+    src/families/irodori-tts/npu-pipe.cpp
     src/families/irodori-tts/reference.cpp
     src/families/irodori-tts/latent-encoder.cpp
     src/families/irodori-tts/duration.cpp
@@ -623,6 +624,9 @@ target_link_libraries(qwen3-tts-timing PRIVATE qwen3tts)
 
 add_executable(irodori-tts-timing measure/irodori-tts-timing.cpp)
 target_link_libraries(irodori-tts-timing PRIVATE irodoritts)
+
+add_executable(irodori-tts-stream tools/irodori-tts-stream.cpp)
+target_link_libraries(irodori-tts-stream PRIVATE irodoritts)
 
 # Times a conversation's start and steps on a recording of the user.
 add_executable(haru-timing measure/haru-timing.cpp)

@@ -1,4 +1,4 @@
 [submodule "ggml"]
 	path = ggml
-	url = https://github.com/nyosegawa/ggml.git
-	branch = speech.cpp
+	url = ../ggml.git
+	branch = xdna2-experiment

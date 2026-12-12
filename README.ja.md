@@ -193,6 +193,7 @@ speech_synthesize(request, on_audio, NULL);   /* on_audio receives the samples a
 | ページ | 内容 |
 |---|---|
 | [インストール](docs/install.md) | インストーラー、更新、アンインストール、動作の条件、リリースのアーカイブ、ソースからのビルド |
+| [XDNA2 実験](docs/xdna.md) | Linux の XDNA2 対応をビルドして Irodori-TTS を実行 |
 | [コマンドライン](docs/cli.md) | すべてのサブコマンドとオプション |
 | [モデル](docs/models.md) | カタログ、名前と重みの種類、モデルの置き場所、声、言語、ライセンス |
 | [Qwen3-TTS](docs/models/qwen3-tts.md), [Irodori-TTS](docs/models/irodori-tts.md), [Drama 3](docs/models/drama3.md), [Qwen3-ASR](docs/models/qwen3-asr.md), [ReazonSpeech](docs/models/reazonspeech.md), [Parakeet](docs/models/parakeet.md), [Haas](docs/models/haas.md), [Nemotron 3.5 ASR Streaming](docs/models/nemotron-asr-streaming.md), [Nemotron 3.5 Transcribe](docs/models/nemotron-transcribe.md), [Cohere Transcribe](docs/models/cohere-transcribe.md), [Silero VAD](docs/models/silero-vad.md), [Nemotron 3 Diarization](docs/models/nemotron-diarization.md), [RE-USE](docs/models/re-use.md), [Haru](docs/models/haru.md) | 各モデルの動作、オプション、精度、重みの種類、速度 |

@@ -12,6 +12,8 @@
 
 namespace irodori {
 
+class NpuPipe;
+
 /** The residual units of each encoder and decoder block, of dilations 1, 3 and 9, as the official module builds them. */
 constexpr int kCodecResidualUnits = 3;
 
@@ -104,7 +106,7 @@ public:
      * gives as it measures the decoding, the first included, each with enough frames around it that its samples are
      * those of decoding the whole latent at once, and passes each window's samples to `sink`.
      */
-    void decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink);
+    void decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink, int64_t skip = 0);
 
     /** The frames on each side of a window that the encoder's receptive field reaches. */
     static constexpr int kEncoderMargin = 8;
@@ -112,6 +114,7 @@ public:
     int decoder_margin() const { return decoder_margin_; }
 
 private:
+    std::unique_ptr<NpuPipe> external_;
     ggml_backend_t backend_;
     const ModelFile & m_;
     ggml_gallocr_t allocr_ = nullptr;

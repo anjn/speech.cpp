@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,6 +12,8 @@
 #include "ggml-backend.h"
 
 namespace irodori {
+
+class NpuPipe;
 
 /** How a guided sampler forms the branches it guides against, in the order of kGuidanceModes. v5 has no joint mode. */
 enum class GuidanceMode { Independent, Joint, Alternating };
@@ -138,6 +141,10 @@ private:
     const Dit & dit_;
     ggml_backend_t backend_;
     ggml_gallocr_t allocr_ = nullptr;
+    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> xdna_{nullptr, ggml_backend_free};
+    std::unique_ptr<ggml_backend_sched, decltype(&ggml_backend_sched_free)> sched_{nullptr, ggml_backend_sched_free};
+    std::unique_ptr<NpuPipe> fused_;
+    bool captured_dit_ = false;
     int default_steps_;
     bool joint_ = false;
     /** Whether the caption is v5's voice caption, beside a style, rather than v4's caption of both. */

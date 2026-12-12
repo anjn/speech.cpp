@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 
 #include "error.h"
+#include "npu-pipe.h"
 
 namespace irodori {
 
@@ -156,6 +158,7 @@ Codec::Codec(const ModelFile & m, ggml_backend_t backend) : backend_(backend), m
     encoder_rates_ = m.i32_array("irodori-tts.codec.encoder_rates");
     decoder_rates_ = m.i32_array("irodori-tts.codec.decoder_rates");
     sha256_ = m.str("irodori-tts.codec.sha256");
+    external_ = NpuPipe::open(sha256_);
     decoder_margin_ = decoder_reach(m, decoder_rates_);
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
 }
@@ -230,9 +233,61 @@ int next_window(const WindowRule & rule, const DecodeProgress & p) {
     return floor_takes < rule.floor * rule.frame_seconds ? rule.floor : most;
 }
 
-void Codec::decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink) {
+void Codec::decode(const std::vector<float> & latent, int64_t samples, const WindowChoice & choose, const AudioSink & sink, int64_t skip) {
     using Clock = std::chrono::steady_clock;
     const int64_t frames = (int64_t) latent.size() / latent_dim_;
+    const int64_t count = std::min(samples, frames * hop_);
+    const AudioSink emit = [&](const float * pcm, size_t n) {
+        const size_t discard = (size_t) std::min<int64_t>(skip, (int64_t) n);
+        skip -= (int64_t) discard;
+        return discard == n || sink(pcm + discard, n - discard);
+    };
+    if (external_) {
+        if (count <= skip) return;
+        if (const char * batch = std::getenv("IRODORI_CODEC_BATCH"); batch && std::string(batch) == "1") {
+            const auto audio = external_->decode(latent, static_cast<size_t>(count));
+            emit(audio.data(), audio.size());
+            return;
+        }
+        // The first two windows keep startup work and the first playback deadline small.
+        // Continuations begin at the first audible frame and carry only the codec's left context.
+        const int64_t context = std::max(8, decoder_margin_);
+        const int64_t needed = (count + hop_ - 1) / hop_;
+        const char * first = std::getenv("IRODORI_CODEC_FIRST_FRAMES");
+        const bool short_first = first && std::string(first) == "6";
+        // Keep the ordinary 8-frame decode boundary so the following windows see the same latent context.
+        const std::string split = first ? first : "";
+        const int64_t preview = split == "6+2" ? 6 : split == "7+1" ? 7 : 0;
+        const bool split_first = preview > 0 && skip == 0 &&
+                                 count >= 8 * hop_ && frames >= preview + context;
+        const char * sample_prefix = std::getenv("IRODORI_EXPERIMENT_CODEC_SHORT_SAMPLES");
+        // Both DACVAE prefix sizes include sample 12,000 and end on packet boundaries.
+        const std::string sample_size = sample_prefix ? sample_prefix : "";
+        const int64_t short_prefix = sample_size == "12032" ? 12032 : sample_size == "12544" ? 12544 : 0;
+        const bool split_samples = preview == 7 && 6 * hop_ < short_prefix && short_prefix < 7 * hop_;
+        const size_t first_prefix = split_first ? (split_samples ? short_prefix : preview * hop_) : 0;
+        if (first_prefix) {
+            const std::vector<float> input(latent.begin(), latent.begin() + (preview + context) * latent_dim_);
+            const auto audio = external_->decode(input, first_prefix);
+            if (!sink(audio.data(), audio.size())) return;
+        }
+        int64_t sent = skip;
+        for (int window = 0; sent < count; ++window) {
+            const int64_t first = sent / hop_;
+            const int64_t limit = window == 0 ? (short_first && skip == 0 ? 6 : 8) : window == 1 ? 12 : 48;
+            const int64_t end = std::min(needed, first + limit);
+            const int64_t from = std::max<int64_t>(0, first - context);
+            const int64_t to = std::min(frames, end + context);
+            const std::vector<float> input(latent.begin() + from * latent_dim_, latent.begin() + to * latent_dim_);
+            const int64_t offset = sent - from * hop_;
+            const size_t n = static_cast<size_t>(std::min(count, end * hop_) - sent);
+            const auto audio = external_->decode(input, static_cast<size_t>(offset) + n);
+            const size_t delivered = window == 0 ? first_prefix : 0;
+            if (!sink(audio.data() + offset + delivered, n - delivered)) return;
+            sent += n;
+        }
+        return;
+    }
     const int64_t needed = std::min(frames, (samples + hop_ - 1) / hop_);
     int64_t emitted = 0;
     DecodeProgress progress;
@@ -265,7 +320,7 @@ void Codec::decode(const std::vector<float> & latent, int64_t samples, const Win
         emitted += count;
         if (a == 0) first_sent = Clock::now();
         progress.audio_sent += (double) count / sample_rate_;
-        if (!sink(audio.data() + first, (size_t) count)) return;
+        if (!emit(audio.data() + first, (size_t) count)) return;
         a = b;
     }
 }

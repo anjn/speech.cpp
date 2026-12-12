@@ -4,9 +4,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <random>
 
 #include "error.h"
+#include "npu-pipe.h"
 #include "python-round.h"
 
 namespace irodori {
@@ -59,7 +62,30 @@ Sampler::Sampler(const Dit & dit, const ModelFile & m, ggml_backend_t backend) :
         guidance_.speaker_kv_min_t = m.f32(p + "speaker_kv_min_t");
         guidance_.speaker_kv_layers = (int) m.u32("irodori-tts.dit.num_layers");
     }
-    allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+    if (const char * fused = std::getenv("IRODORI_FUSED_DIT"); fused && std::string(fused) == "1") {
+        if (!dit.meanflow() || ggml_backend_dev_type(ggml_backend_get_device(backend_)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            throw Error(Fault::Device, "the fused XDNA DiT expects a MeanFlow model with the CPU host backend");
+        }
+        fused_ = NpuPipe::open(m.str("irodori-tts.codec.sha256"));
+        if (!fused_) throw Error(Fault::Device, "cannot start the fused XDNA DiT without its worker");
+        allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+        return;
+    }
+    const char * use_xdna = std::getenv("SPEECH_IRODORI_XDNA");
+    if (dit.meanflow() && use_xdna && std::string(use_xdna) == "1") {
+        if (ggml_backend_dev_type(ggml_backend_get_device(backend_)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            throw Error(Fault::Device, "select the CPU host backend for experimental XDNA execution");
+        }
+        const auto device = ggml_backend_dev_by_name("XDNA0");
+        if (!device) throw Error(Fault::Device, "cannot find XDNA0; build with GGML_XDNA and provide the GEMM overlay");
+        xdna_.reset(ggml_backend_dev_init(device, nullptr));
+        if (!xdna_) throw Error(Fault::Device, "cannot open XDNA0");
+        ggml_backend_t backends[] = {xdna_.get(), backend_};
+        sched_.reset(ggml_backend_sched_new(backends, nullptr, 2, 32768, false, true));
+        if (!sched_) throw Error(Fault::OutOfMemory, "cannot create the Irodori XDNA scheduler");
+    } else {
+        allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+    }
 }
 
 Sampler::~Sampler() {
@@ -296,11 +322,34 @@ std::vector<float> Sampler::velocity(const Conditions & c, const std::vector<flo
     const float t = times[step], t_next = times[step + 1];
     std::vector<float> scales;
     const std::vector<Branch> b = branches(step, t, g, c.untagged_tokens > 0, &scales);
+    if (fused_ && frames <= 640 && b.size() == 1) {
+        auto velocity = fused_->velocity(c, x, frames, t, t - t_next);
+        if (!velocity.empty()) {
+            if (out) *out = velocity;
+            return velocity;
+        }
+    }
     Graph graph;
     ggml_tensor * result = dit_.build(graph, x, frames, t, t - t_next, c, b, speaker_scale(g, times, step));
     graph.output(result);
-    graph.compute(backend_, allocr_);
+    if (sched_) graph.compute(sched_.get());
+    else graph.compute(backend_, allocr_);
     std::vector<float> v = Graph::read(result);
+    if (const char * path = std::getenv("IRODORI_CAPTURE_DIT"); path && !captured_dit_ && dit_.meanflow() && b.size() == 1) {
+        std::ofstream dump;
+        dump.exceptions(std::ios::badbit | std::ios::failbit);
+        dump.open(path, std::ios::binary);
+        const float times[] = {t, t - t_next};
+        const int32_t context[] = {frames, c.target_start, c.prefix_patch};
+        dump.write(reinterpret_cast<const char *>(times), sizeof(times));
+        dump.write(reinterpret_cast<const char *>(context), sizeof(context));
+        for (const auto * tensor : {&x, &c.text, &c.speaker, &c.style, &c.prefix, static_cast<const std::vector<float> *>(&v)}) {
+            const uint64_t count = tensor->size();
+            dump.write(reinterpret_cast<const char *>(&count), sizeof(count));
+            dump.write(reinterpret_cast<const char *>(tensor->data()), count * sizeof(float));
+        }
+        captured_dit_ = true;
+    }
     if (out) *out = v;
     const size_t n = x.size();
     if (b.size() > 1) {
@@ -327,6 +376,11 @@ std::vector<float> Sampler::sample(const Conditions & c, std::vector<float> x, i
     const std::vector<float> times = schedule(steps, g.sway);
     if (g.truncation) {
         for (float & v : x) v = v * *g.truncation;
+    }
+    if (const char * batched = std::getenv("IRODORI_FUSED_PASS"); batched && std::string(batched) == "1" &&
+        fused_ && dit_.meanflow() && frames <= 640 && steps == 4 && !progress) {
+        auto result = fused_->sample(c, x, frames, times);
+        if (!result.empty()) return result;
     }
     for (int i = 0; i < steps; i++) {
         if (progress && !progress((double) i / steps)) return {};

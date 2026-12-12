@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <stdexcept>
 
 #include "error.h"
 #include "layout.h"
 #include "loudness.h"
+#include "npu-pipe.h"
 #include "resample.h"
 #include "text-cuts.h"
 #include "text-normalizer.h"
@@ -92,6 +95,17 @@ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend,
       sampler_(dit_, *model_, backend),
       reference_(*model_),
       tail_(*model_) {
+    const char * text_model = std::getenv("IRODORI_TEXT_NPU_MODEL");
+    const char * text_limit = std::getenv("IRODORI_TEXT_NPU_TOKENS");
+    if (text_model && *text_model && text_limit && text_.dim() == 512) {
+        std::error_code error;
+        if (std::filesystem::equivalent(model_path, text_model, error)) {
+            text_npu_max_tokens_ = std::strtoul(text_limit, nullptr, 10);
+            text_npu_ = NpuPipe::open(codec_.sha256());
+            const char * duration = std::getenv("IRODORI_NPU_DURATION");
+            npu_duration_ = duration && std::string(duration) == "1";
+        }
+    }
     if (has_prefix()) prefix_.emplace(*model_, "prefix");
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
 }
@@ -239,7 +253,16 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
     const std::vector<int32_t> style_ids =
         k.style.empty() ? std::vector<int32_t>() : tokens(k.style, (int) model_->u32("irodori-tts.style.max_tokens"), "the style caption", "instructions");
     Graph g;
-    ggml_tensor * state = text_.build(g, ids);
+    const bool external_text = text_npu_ && ids.size() <= text_npu_max_tokens_;
+    bool external_duration = external_text && npu_duration_ && predict && !continuation &&
+                             !k.reference && caption_ids.empty() && style_ids.empty();
+    if (external_duration) {
+        const auto layout = duration_.layout(ids);
+        external_duration = std::none_of(layout.silent.begin(), layout.silent.end(), [](bool silent) { return silent; });
+    }
+    ggml_tensor * state = external_text
+        ? g.input(text_npu_->encode_text(ids, text_.dim(), external_duration ? &p.predicted : nullptr), text_.dim(), ids.size())
+        : text_.build(g, ids);
     g.output(state);
     ggml_tensor * untagged_state = untagged_ids.empty() ? nullptr : text_.build(g, untagged_ids);
     ggml_tensor * caption_state = caption_ids.empty() ? nullptr : text_.build(g, caption_ids, Condition::Caption);
@@ -248,7 +271,7 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
         if (s) g.output(s);
     }
     std::vector<DurationGraph> durations;
-    if (predict) {
+    if (predict && !external_duration) {
         // The speaker's summary is its condition's first token, or the learned null speaker without a reference.
         ggml_tensor * summary = k.reference ? g.input(std::vector<float>(voice.speaker.begin(), voice.speaker.begin() + speaker_.dim()), speaker_.dim())
                                             : model_->tensor("duration.null_speaker");
@@ -401,18 +424,17 @@ std::vector<float> Synthesizer::pass(const Request & r, const Checked & k, const
         const int context = continuation ? std::min((int) (history.size() / latent_dim), (int) model_->u32("irodori-tts.prefix.decode_frames")) : 0;
         std::vector<float> latent(history.end() - (std::ptrdiff_t) context * latent_dim, history.end());
         latent.insert(latent.end(), x.begin(), x.end());
-        int64_t skip = (int64_t) context * codec_.hop();
+        const int64_t skip = (int64_t) context * codec_.hop();
+        if (r.observe_decoder_input) r.observe_decoder_input(latent, skip + samples);
         bool stopped = false;
         const WindowRule rule = window_rule(codec_.hop(), codec_.sample_rate(), codec_.decoder_margin());
-        codec_.decode(latent, skip + samples, [&](const DecodeProgress & p) { return next_window(rule, p); }, [&](const float * s, size_t n) {
-            const size_t skipped = (size_t) std::min<int64_t>(skip, (int64_t) n);
-            skip -= (int64_t) skipped;
-            if (skipped == n) return true;
+        const AudioSink emit = [&](const float * s, size_t n) {
             if (st.samples == 0) st.first_audio = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-            st.samples += n - skipped;
-            stopped = !sink(s + skipped, n - skipped);
+            st.samples += n;
+            stopped = !sink(s, n);
             return !stopped;
-        });
+        };
+        codec_.decode(latent, skip + samples, [&](const DecodeProgress & p) { return next_window(rule, p); }, emit, skip);
         if (stopped) return {};
     }
     st.frames += frames;
@@ -421,7 +443,13 @@ std::vector<float> Synthesizer::pass(const Request & r, const Checked & k, const
     return x;
 }
 
-size_t Synthesizer::synthesize(const Request & r, const Voice & voice, const AudioSink & sink, Stats * stats) {
+bool Synthesizer::fits_text(const std::string & past, const std::string & text) const {
+    return tokenizer_.encode(join_texts(past, text, normalizer_)).size() <= static_cast<size_t>(text_.max_tokens());
+}
+
+size_t Synthesizer::synthesize(const Request & r, const Voice & voice, const AudioSink & sink, Stats * stats,
+                              std::vector<float> * generated_latent) {
+    if (generated_latent) generated_latent->clear();
     const Checked k = check(r, voice);
     Stats local;
     Stats & st = stats ? *stats : local;
@@ -429,11 +457,16 @@ size_t Synthesizer::synthesize(const Request & r, const Voice & voice, const Aud
     const auto start = std::chrono::steady_clock::now();
     const std::vector<Piece> pieces = plan(r, k, voice, st);
     std::vector<float> preceding = r.history;
+    bool complete = true;
     for (size_t i = 0; i < pieces.size(); i++) {
         const std::vector<float> x = pass(r, k, voice, pieces[i], preceding, i == 0, sink, st, start);
-        if (x.empty()) break;
+        if (x.empty()) {
+            complete = false;
+            break;
+        }
         preceding.insert(preceding.end(), x.begin(), x.end());
     }
+    if (complete && generated_latent) generated_latent->assign(preceding.begin() + r.history.size(), preceding.end());
     st.tokens = (int) tokenizer_.encode(normalize_text(r.text, normalizer_)).size();
     return st.samples;
 }
