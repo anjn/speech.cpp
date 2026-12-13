@@ -261,9 +261,11 @@ void Codec::decode(const std::vector<float> & latent, int64_t samples, const Win
         const bool split_first = preview > 0 && skip == 0 &&
                                  count >= 8 * hop_ && frames >= preview + context;
         const char * sample_prefix = std::getenv("IRODORI_EXPERIMENT_CODEC_SHORT_SAMPLES");
-        // Both DACVAE prefix sizes include sample 12,000 and end on packet boundaries.
+        // These DACVAE prefixes end on decoder packet boundaries.
         const std::string sample_size = sample_prefix ? sample_prefix : "";
-        const int64_t short_prefix = sample_size == "12032" ? 12032 : sample_size == "12544" ? 12544 : 0;
+        const int64_t short_prefix = sample_size == "12032" ? 12032 :
+                                     sample_size == "12544" ? 12544 :
+                                     sample_size == "13056" ? 13056 : 0;
         const bool split_samples = preview == 7 && 6 * hop_ < short_prefix && short_prefix < 7 * hop_;
         const size_t first_prefix = split_first ? (split_samples ? short_prefix : preview * hop_) : 0;
         if (first_prefix) {
