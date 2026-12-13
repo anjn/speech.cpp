@@ -172,6 +172,11 @@ Voice Synthesizer::voice_from_latent(std::vector<float> latent) {
     return v;
 }
 
+bool Synthesizer::prepare_voice(const Voice & voice) {
+    return voice.speaker_tokens > 0 && voice.speaker.size() == static_cast<size_t>(voice.speaker_tokens) * speaker_.dim()
+        && sampler_.prepare_speaker(voice.speaker);
+}
+
 Voice Synthesizer::load_voice(const std::string & path) {
     if (starts_with_riff(path)) {
         return voice_from_latent(encode_reference(codec_, path, reference_).latent);

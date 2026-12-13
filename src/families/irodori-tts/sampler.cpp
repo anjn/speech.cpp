@@ -317,6 +317,11 @@ SpeakerScale Sampler::speaker_scale(const Guidance & g, const std::vector<float>
     return {g.speaker_kv_scale, g.speaker_kv_layers};
 }
 
+bool Sampler::prepare_speaker(const std::vector<float> & speaker) {
+    const char * capability = std::getenv("IRODORI_XDNA_PREPARE_SPEAKER");
+    return fused_ && capability && std::string(capability) == "1" && fused_->prepare_speaker(speaker);
+}
+
 std::vector<float> Sampler::velocity(const Conditions & c, const std::vector<float> & x, int frames, const std::vector<float> & times, int step,
                                      const Guidance & g, std::vector<float> * out) {
     const float t = times[step], t_next = times[step + 1];

@@ -68,6 +68,7 @@ class Sampler {
 public:
     Sampler(const Dit & dit, const ModelFile & m, ggml_backend_t backend);
     ~Sampler();
+    bool prepare_speaker(const std::vector<float> & speaker);
     Sampler(const Sampler &) = delete;
     Sampler & operator=(const Sampler &) = delete;
 

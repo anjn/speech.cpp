@@ -53,6 +53,21 @@ std::vector<float> NpuPipe::encode_text(const std::vector<int32_t> & ids, int wi
     return state;
 }
 
+bool NpuPipe::prepare_speaker(const std::vector<float> & speaker) {
+    const std::lock_guard<std::mutex> guard(exchange);
+    const uint64_t header[] = {7, speaker.size()};
+    try {
+        request_.write(reinterpret_cast<const char *>(header), sizeof(header));
+        request_.write(reinterpret_cast<const char *>(speaker.data()), speaker.size() * sizeof(float));
+        request_.flush();
+        char prepared = 0;
+        response_.read(&prepared, 1);
+        return prepared == 1;
+    } catch (const std::ios_base::failure & e) {
+        throw Error(Fault::Device, "the external Irodori speaker preparation stopped: " + std::string(e.what()));
+    }
+}
+
 std::vector<float> NpuPipe::decode(const std::vector<float> & latent, size_t samples) {
     const std::lock_guard<std::mutex> guard(exchange);
     const uint64_t header[] = {0, latent.size(), samples};

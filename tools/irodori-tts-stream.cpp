@@ -29,7 +29,14 @@ int main(int argc, char ** argv) {
         std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(start_device(find_device("cpu"), 2), ggml_backend_free);
         Synthesizer synth(args[1], backend.get());
         if (!synth.has_prefix()) throw std::runtime_error("Continuous requires an Irodori model with a prefix encoder");
+        const auto voice_start = Clock::now();
         const Voice voice = args.size() > 2 && args[2] != "none" ? synth.load_voice(args[2]) : Voice{};
+        const auto voice_loaded = Clock::now();
+        const char * prepare_setting = std::getenv("IRODORI_STREAM_PREPARE_VOICE");
+        const bool prepare_voice = prepare_setting && std::string(prepare_setting) == "1";
+        const bool prepared = prepare_voice && synth.prepare_voice(voice);
+        const double voice_seconds = std::chrono::duration<double>(voice_loaded - voice_start).count();
+        const double prepare_seconds = std::chrono::duration<double>(Clock::now() - voice_loaded).count();
         const auto read_steps = [](const char * name, int fallback) {
             const char * setting = std::getenv(name);
             if (!setting) return fallback;
@@ -74,6 +81,11 @@ int main(int argc, char ** argv) {
             next.steps = continuation_steps;
             synth.synthesize(next, voice, discard);
         }
+        if (phase_trace) {
+            std::fprintf(stderr, "{\"voice_prepare\":{\"tokens\":%d,\"load_seconds\":%.9f,"
+                                 "\"prepare_seconds\":%.9f,\"prepared\":%s}}\n",
+                         voice.speaker_tokens, voice_seconds, prepare_seconds, prepared ? "true" : "false");
+        }
         std::fprintf(stderr, "{\"event\":\"ready\",\"sample_rate\":%d}\n", synth.sample_rate());
 
         struct Chunk {
@@ -110,7 +122,9 @@ int main(int argc, char ** argv) {
             double ttfa = 0;
             Chunk chunk{line, {}};
             Stats stats;
+            const auto call_start = Clock::now();
             const size_t samples = synth.synthesize(request, voice, [&](const float * pcm, size_t n) {
+                const auto callback = Clock::now();
                 if (std::fwrite(pcm, sizeof(float), n, stdout) != n || std::fflush(stdout) != 0) return false;
                 const auto delivered = Clock::now();
                 if (trace) {
@@ -124,8 +138,9 @@ int main(int argc, char ** argv) {
                                  index + 1, n, ttfa);
                     if (phase_trace) {
                         std::fprintf(stderr, "{\"event\":\"first_phases\",\"index\":%zu,"
-                                             "\"text_seconds\":%.9f,\"sampling_seconds\":%.9f}\n",
-                                     index + 1, stats.text, stats.sampling);
+                                             "\"text_seconds\":%.9f,\"sampling_seconds\":%.9f,\"call_ttfa\":%.9f}\n",
+                                     index + 1, stats.text, stats.sampling,
+                                             std::chrono::duration<double>(callback - call_start).count());
                     }
                 }
                 return true;

@@ -118,6 +118,11 @@ public:
      * (voice-file.h). A voice file of another codec or model throws.
      */
     Voice load_voice(const std::string & path);
+    /** Optionally prepare a loaded voice's fixed DiT speaker K/V on the current worker.
+     * Call before starting synthesis. Returns false for an empty voice, an older worker,
+     * CPU synthesis, a disabled cache, or an entry larger than the cache.
+     */
+    bool prepare_voice(const Voice & voice);
     /** A voice from the latent of its reference, row-major [frames, latent_dim]. */
     Voice voice_from_latent(std::vector<float> latent);
 
