@@ -87,7 +87,11 @@ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend,
       model_(std::make_unique<ModelFile>(model_path, backend, model_layout)),
       codec_(*model_, backend),
       tokenizer_(*model_),
-      text_(*model_),
+      text_(*model_, [&] {
+          const char * setting = std::getenv("IRODORI_EXPERIMENT_TEXT_GELU_Q8");
+          return setting && setting[0] == '1' && setting[1] == '\0'
+              && ggml_backend_dev_type(ggml_backend_get_device(backend)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+      }()),
       normalizer_(normalizer_named(model_->str("irodori-tts.text.normalizer"))),
       speaker_(*model_, "speaker"),
       duration_(*model_),

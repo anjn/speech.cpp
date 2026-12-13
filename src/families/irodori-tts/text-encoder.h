@@ -23,7 +23,7 @@ enum class Condition { Text, Caption, Style };
  */
 class TextEncoder {
 public:
-    explicit TextEncoder(const ModelFile & m);
+    explicit TextEncoder(const ModelFile & m, bool gelu_q8 = false);
 
     /**
      * The condition of `ids`, [dim, n]. When `layers` is given it receives the backbone's hidden states: the embeddings,
@@ -40,6 +40,7 @@ private:
     ggml_tensor * t5gemma2(Graph & g, const std::vector<int32_t> & ids, std::vector<ggml_tensor *> * layers) const;
 
     const ModelFile & m_;
+    bool gelu_q8_;
     bool gemma_, own_caption_backbone_ = false;
     int hidden_, heads_, layers_, dim_, max_tokens_;
     float eps_, norm_eps_, theta_global_, theta_local_;

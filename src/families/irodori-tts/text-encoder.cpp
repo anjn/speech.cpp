@@ -1,4 +1,5 @@
 #include "text-encoder.h"
+#include "text-gelu-q8.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,7 @@ constexpr double kPi = 3.14159265358979323846;
  * the two halves of each head (GGML_ROPE_TYPE_NEOX), with another base in their global layers.
  */
 
-TextEncoder::TextEncoder(const ModelFile & m) : m_(m) {
+TextEncoder::TextEncoder(const ModelFile & m, bool gelu_q8) : m_(m), gelu_q8_(gelu_q8) {
     gemma_ = m.one_of("irodori-tts.text.backbone", {"modernbert", "t5gemma2"}) == "t5gemma2";
     hidden_ = (int) m.u32("irodori-tts.text.hidden_size");
     heads_ = (int) m.u32("irodori-tts.text.num_heads");
@@ -98,9 +99,12 @@ ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & id
         x = ggml_add(ctx, x, mul_mat(ctx, m_.tensor(b + "attn_out"), o));
 
         h = layer_norm(x, b + "ffn_norm");
-        ggml_tensor * act = ggml_gelu_erf(ctx, mul_mat(ctx, m_.tensor(b + "ffn_act"), h));
-        h = ggml_mul(ctx, act, mul_mat(ctx, m_.tensor(b + "ffn_gate"), h));
-        x = ggml_add(ctx, x, mul_mat_f32_activations(ctx, m_.tensor(b + "ffn_down"), h));
+        auto * act = mul_mat(ctx, m_.tensor(b + "ffn_act"), h);
+        auto * gate = mul_mat(ctx, m_.tensor(b + "ffn_gate"), h);
+        auto * down = m_.tensor(b + "ffn_down");
+        auto * packed = gelu_q8_ && down->type == GGML_TYPE_Q8_0 ? text_gelu_mul_q8(ctx, act, gate) : nullptr;
+        h = packed ? packed : ggml_mul(ctx, ggml_gelu_erf(ctx, act), gate);
+        x = ggml_add(ctx, x, mul_mat_f32_activations(ctx, down, h));
         if (layers && l + 1 < layers_) layers->push_back(x);
     }
     x = layer_norm(x, prefix + "final_norm");

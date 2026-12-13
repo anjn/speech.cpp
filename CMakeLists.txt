@@ -144,6 +144,7 @@ speech_family(irodori-tts
     src/families/irodori-tts/text-normalizer.cpp
     src/families/irodori-tts/tokenizer.cpp
     src/families/irodori-tts/text-encoder.cpp
+    src/families/irodori-tts/text-gelu-q8.cpp
     src/families/irodori-tts/layers.cpp
     src/families/irodori-tts/loudness.cpp
     src/families/irodori-tts/codec.cpp
