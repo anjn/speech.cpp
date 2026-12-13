@@ -131,6 +131,8 @@ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend,
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
     const bool cpu_meanflow = dit_.meanflow() &&
         ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+    const char * duration_reuse = std::getenv("IRODORI_EXPERIMENT_CONTINUOUS_DURATION_REUSE");
+    reuse_past_duration_ = cpu_meanflow && duration_reuse && std::string(duration_reuse) == "1";
     const char * graph_cache = std::getenv("IRODORI_EXPERIMENT_TEXT_GRAPH_CACHE");
     if (graph_cache && std::string(graph_cache) == "1" && text_.has_reusable_ids() && cpu_meanflow) {
         prepare_graph_shapes();
@@ -308,6 +310,14 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
         return p;
     }
     if (text_npu_exact_tokens_) external_text = false;
+    const bool remember_duration = reuse_past_duration_ && !external_text && !external_duration &&
+        !k.reference && caption_ids.empty() && style_ids.empty();
+    const auto remember = [&](float sum) {
+        if (remember_duration) {
+            past_duration_ids_ = ids;
+            past_duration_sum_ = sum;
+        }
+    };
     if (predict && !external_text && !continuation && !k.reference && caption_ids.empty() && style_ids.empty() &&
         untagged_ids.empty() && ids.size() < plain_graphs_.size() && plain_graphs_[ids.size()]) {
         TokenLayout layout = duration_.layout(ids);
@@ -318,6 +328,7 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
             c.text = Graph::read(entry.condition);
             entry.duration.layout = std::move(layout);
             p.predicted = duration_.predicted_sum(entry.duration);
+            remember(p.predicted);
             return p;
         }
     }
@@ -333,6 +344,7 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
         if (s) g.output(s);
     }
     std::vector<DurationGraph> durations;
+    std::optional<float> prior_prediction;
     if (predict && !external_duration) {
         // The speaker's summary is its condition's first token, or the learned null speaker without a reference.
         ggml_tensor * summary = k.reference ? g.input(std::vector<float>(voice.speaker.begin(), voice.speaker.begin() + speaker_.dim()), speaker_.dim())
@@ -351,7 +363,11 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
             // 2026-12-08). The frames the predictor gives the two texts joined, less those of the original text
             // alone, are its length within them, and lost no sentence.
             const std::vector<int32_t> before = tokens(normalize_text(original, normalizer_), most, "the original text", "original_text");
-            run(before, text_.build(g, before));
+            if (remember_duration && before == past_duration_ids_) {
+                prior_prediction = past_duration_sum_;
+            } else {
+                run(before, text_.build(g, before));
+            }
         }
     }
     g.compute(backend_, allocr_);
@@ -370,7 +386,9 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
     }
     if (!durations.empty()) {
         p.predicted = duration_.predicted_sum(durations[0]);
-        if (durations.size() > 1) p.predicted -= duration_.predicted_sum(durations[1]);
+        remember(p.predicted);
+        if (prior_prediction) p.predicted -= *prior_prediction;
+        else if (durations.size() > 1) p.predicted -= duration_.predicted_sum(durations[1]);
     }
     return p;
 }

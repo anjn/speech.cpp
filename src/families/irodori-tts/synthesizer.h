@@ -226,6 +226,9 @@ private:
     static constexpr size_t prepared_shape_limit_ = 20;
     std::array<std::unique_ptr<PlainGraph>, prepared_shape_limit_ + 1> plain_graphs_{};
     void prepare_graph_shapes();
+    bool reuse_past_duration_ = false;
+    std::vector<int32_t> past_duration_ids_;
+    float past_duration_sum_ = 0;
 };
 
 }  // namespace irodori
