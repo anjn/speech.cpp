@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -221,6 +222,10 @@ private:
     ReferenceRules reference_;
     TailCut tail_;
     ggml_gallocr_t allocr_ = nullptr;
+    struct PlainGraph;
+    static constexpr size_t prepared_shape_limit_ = 20;
+    std::array<std::unique_ptr<PlainGraph>, prepared_shape_limit_ + 1> plain_graphs_{};
+    void prepare_graph_shapes();
 };
 
 }  // namespace irodori

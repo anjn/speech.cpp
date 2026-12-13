@@ -47,10 +47,11 @@ TextEncoder::TextEncoder(const ModelFile & m, bool gelu_q8) : m_(m), gelu_q8_(ge
     }
 }
 
-ggml_tensor * TextEncoder::build(Graph & g, const std::vector<int32_t> & ids, Condition condition, std::vector<ggml_tensor *> * layers) const {
+ggml_tensor * TextEncoder::build(Graph & g, const std::vector<int32_t> & ids, Condition condition,
+                                 std::vector<ggml_tensor *> * layers, ggml_tensor ** reusable_ids) const {
     ggml_context * ctx = g.ctx();
     const bool own = condition != Condition::Text && own_caption_backbone_;
-    ggml_tensor * x = gemma_ ? t5gemma2(g, ids, layers) : modernbert(g, ids, own ? "caption." : "text.", layers);
+    ggml_tensor * x = gemma_ ? t5gemma2(g, ids, layers) : modernbert(g, ids, own ? "caption." : "text.", layers, reusable_ids);
     auto linear = [&](ggml_tensor * in, const std::string & name) {
         return ggml_add(ctx, mul_mat(ctx, m_.tensor(name + ".weight"), in), m_.tensor(name + ".bias"));
     };
@@ -63,7 +64,7 @@ ggml_tensor * TextEncoder::build(Graph & g, const std::vector<int32_t> & ids, Co
 }
 
 ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & ids, const std::string & prefix,
-                                      std::vector<ggml_tensor *> * layers) const {
+                                      std::vector<ggml_tensor *> * layers, ggml_tensor ** reusable_ids) const {
     ggml_context * ctx = g.ctx();
     const int64_t n = (int64_t) ids.size();
     auto layer_norm = [&](ggml_tensor * x, const std::string & w) { return ggml_mul(ctx, ggml_norm(ctx, x, eps_), m_.tensor(w)); };
@@ -76,7 +77,9 @@ ggml_tensor * TextEncoder::modernbert(Graph & g, const std::vector<int32_t> & id
         for (int64_t k = 0; k < n; k++) window[q * n + k] = std::llabs(q - k) <= window_ ? 0.0f : -INFINITY;
     ggml_tensor * local_mask = g.input(window, n, n);
 
-    ggml_tensor * x = ggml_get_rows(ctx, m_.tensor(prefix + "embd"), g.input(ids, n));
+    ggml_tensor * ids_input = g.input(ids, n);
+    if (reusable_ids) *reusable_ids = ids_input;
+    ggml_tensor * x = ggml_get_rows(ctx, m_.tensor(prefix + "embd"), ids_input);
     x = layer_norm(x, prefix + "embd_norm");
     if (layers) layers->push_back(x);
     for (int l = 0; l < layers_; l++) {

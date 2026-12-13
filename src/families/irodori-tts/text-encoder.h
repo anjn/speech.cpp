@@ -30,13 +30,15 @@ public:
      * then the output of each layer, the last after the final norm.
      */
     ggml_tensor * build(Graph & g, const std::vector<int32_t> & ids, Condition condition = Condition::Text,
-                        std::vector<ggml_tensor *> * layers = nullptr) const;
+                        std::vector<ggml_tensor *> * layers = nullptr, ggml_tensor ** reusable_ids = nullptr) const;
 
+    bool has_reusable_ids() const { return !gemma_; }
     int dim() const { return dim_; }
     int max_tokens() const { return max_tokens_; }
 
 private:
-    ggml_tensor * modernbert(Graph & g, const std::vector<int32_t> & ids, const std::string & prefix, std::vector<ggml_tensor *> * layers) const;
+    ggml_tensor * modernbert(Graph & g, const std::vector<int32_t> & ids, const std::string & prefix, std::vector<ggml_tensor *> * layers,
+                             ggml_tensor ** reusable_ids) const;
     ggml_tensor * t5gemma2(Graph & g, const std::vector<int32_t> & ids, std::vector<ggml_tensor *> * layers) const;
 
     const ModelFile & m_;

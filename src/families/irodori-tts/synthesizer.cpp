@@ -82,6 +82,17 @@ WindowRule Synthesizer::window_rule(int hop, int sample_rate, int margin) {
     return {12, 24, 48, margin, (double) hop / sample_rate, 0.1};
 }
 
+struct Synthesizer::PlainGraph {
+    Graph graph{4096};
+    std::unique_ptr<ggml_gallocr, decltype(&ggml_gallocr_free)> allocator;
+    ggml_tensor * tokens = nullptr;
+    ggml_tensor * condition = nullptr;
+    DurationGraph duration;
+
+    explicit PlainGraph(ggml_backend_t backend)
+        : allocator(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)), ggml_gallocr_free) {}
+};
+
 Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend, std::optional<Attention> attention)
     : backend_(backend),
       model_(std::make_unique<ModelFile>(model_path, backend, model_layout)),
@@ -118,6 +129,28 @@ Synthesizer::Synthesizer(const std::string & model_path, ggml_backend_t backend,
     }
     if (has_prefix()) prefix_.emplace(*model_, "prefix");
     allocr_ = ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend_));
+    const bool cpu_meanflow = dit_.meanflow() &&
+        ggml_backend_dev_type(ggml_backend_get_device(backend_)) == GGML_BACKEND_DEVICE_TYPE_CPU;
+    const char * graph_cache = std::getenv("IRODORI_EXPERIMENT_TEXT_GRAPH_CACHE");
+    if (graph_cache && std::string(graph_cache) == "1" && text_.has_reusable_ids() && cpu_meanflow) {
+        prepare_graph_shapes();
+    }
+}
+
+void Synthesizer::prepare_graph_shapes() {
+    const size_t upper = std::min(prepared_shape_limit_, static_cast<size_t>(text_.max_tokens()));
+    for (size_t count = 3; count <= upper; ++count) {
+        // Only tensor shapes and allocations are prepared. Every request supplies its own token IDs.
+        const std::vector<int32_t> placeholder(count, 0);
+        auto entry = std::make_unique<PlainGraph>(backend_);
+        entry->condition = text_.build(entry->graph, placeholder, Condition::Text, nullptr, &entry->tokens);
+        entry->graph.output(entry->condition);
+        entry->duration = duration_.build(entry->graph, entry->condition, placeholder, model_->tensor("duration.null_speaker"));
+        if (entry->duration.layout.units.empty() &&
+            ggml_gallocr_alloc_graph(entry->allocator.get(), entry->graph.cgraph())) {
+            plain_graphs_[count] = std::move(entry);
+        }
+    }
 }
 
 Synthesizer::~Synthesizer() {
@@ -275,6 +308,19 @@ Synthesizer::Prepared Synthesizer::prepare(const Checked & k, const Voice & voic
         return p;
     }
     if (text_npu_exact_tokens_) external_text = false;
+    if (predict && !external_text && !continuation && !k.reference && caption_ids.empty() && style_ids.empty() &&
+        untagged_ids.empty() && ids.size() < plain_graphs_.size() && plain_graphs_[ids.size()]) {
+        TokenLayout layout = duration_.layout(ids);
+        if (layout.units.empty()) {
+            PlainGraph & entry = *plain_graphs_[ids.size()];
+            entry.graph.set(entry.tokens, ids);
+            entry.graph.compute_again(backend_);
+            c.text = Graph::read(entry.condition);
+            entry.duration.layout = std::move(layout);
+            p.predicted = duration_.predicted_sum(entry.duration);
+            return p;
+        }
+    }
     Graph g;
     ggml_tensor * state = external_text
         ? g.input(text_npu_->encode_text(ids, text_.dim(), external_duration ? &p.predicted : nullptr), text_.dim(), ids.size())
