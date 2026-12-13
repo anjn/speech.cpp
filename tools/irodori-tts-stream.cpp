@@ -42,6 +42,8 @@ int main(int argc, char ** argv) {
         };
         const char * trace_setting = std::getenv("IRODORI_STREAM_CALLBACK_TRACE");
         const bool trace = trace_setting && std::string(trace_setting) == "1";
+        const char * phase_setting = std::getenv("IRODORI_STREAM_PHASE_TRACE");
+        const bool phase_trace = phase_setting && std::string(phase_setting) == "1";
         const auto ns = [](Clock::time_point time) {
             return static_cast<long long>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count());
@@ -107,6 +109,7 @@ int main(int argc, char ** argv) {
             size_t callbacks = 0;
             double ttfa = 0;
             Chunk chunk{line, {}};
+            Stats stats;
             const size_t samples = synth.synthesize(request, voice, [&](const float * pcm, size_t n) {
                 if (std::fwrite(pcm, sizeof(float), n, stdout) != n || std::fflush(stdout) != 0) return false;
                 const auto delivered = Clock::now();
@@ -119,9 +122,14 @@ int main(int argc, char ** argv) {
                     ttfa = std::chrono::duration<double>(delivered - begin).count();
                     std::fprintf(stderr, "{\"event\":\"first_pcm\",\"index\":%zu,\"samples\":%zu,\"ttfa\":%.6f}\n",
                                  index + 1, n, ttfa);
+                    if (phase_trace) {
+                        std::fprintf(stderr, "{\"event\":\"first_phases\",\"index\":%zu,"
+                                             "\"text_seconds\":%.9f,\"sampling_seconds\":%.9f}\n",
+                                     index + 1, stats.text, stats.sampling);
+                    }
                 }
                 return true;
-            }, nullptr, &chunk.latent);
+            }, phase_trace ? &stats : nullptr, &chunk.latent);
             if (chunk.latent.empty()) throw std::runtime_error("the stream did not finish the text chunk");
             const double total = std::chrono::duration<double>(Clock::now() - begin).count();
             if (trace) std::fprintf(stderr, "{\"event\":\"passes\",\"index\":%zu,\"count\":%zu}\n", index + 1, passes);
